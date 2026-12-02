@@ -14,7 +14,7 @@ const COLUMNS       = (24 * 60) / MINUTE_STEP; // 144
 const COURSES       = [60, 80, 100, 120];
 const SEARCH_COURSES = [60, 80, 100, 120, 140, 160, 180]; // 空枠検索用
 
-const APP_VERSION = "V-26.1";
+const APP_VERSION = "V-26.2";
 
 /* ================= 純粋ロジック(移植) ================= */
 
@@ -2874,7 +2874,17 @@ async function cloudFetch(cfg) {
   if (!res.ok) throw new Error("取得失敗: HTTP " + res.status);
   const obj = await res.json();
   let payload = null;
-  try { payload = JSON.parse(b64DecodeUtf8(obj.content || "")); } catch { payload = null; }
+  let b64 = obj.content || "";
+  // ★V-26.2: Contents APIは1MB超のファイルで中身(content)を返さない(encoding:"none")。
+  // その場合はGit Blobs APIからsha経由で中身を取り直す(〜100MBまで可)。
+  if ((!b64 || obj.encoding === "none") && obj.sha) {
+    const bres = await fetch(`https://api.github.com/repos/${cfg.repo}/git/blobs/${obj.sha}`, { headers: ghHeaders(cfg), cache: "no-store" });
+    if (bres.status === 401 || bres.status === 403) throw new Error("認証エラー: トークンを確認してください");
+    if (!bres.ok) throw new Error("取得失敗: HTTP " + bres.status);
+    const bobj = await bres.json();
+    b64 = bobj.content || "";
+  }
+  try { payload = JSON.parse(b64DecodeUtf8(b64)); } catch { payload = null; }
   return { exists: true, sha: obj.sha, payload };
 }
 async function cloudPut(cfg, payload, sha) {
