@@ -14,7 +14,7 @@ const COLUMNS       = (24 * 60) / MINUTE_STEP; // 144
 const COURSES       = [60, 80, 100, 120];
 const SEARCH_COURSES = [60, 80, 100, 120, 140, 160, 180]; // 空枠検索用
 
-const APP_VERSION = "V-25";
+const APP_VERSION = "V-26.1";
 
 /* ================= 純粋ロジック(移植) ================= */
 
@@ -1068,7 +1068,9 @@ function render() {
     row.className = "row";
     const cautionLine = (t.caution || "").split(/\r?\n/)[0] || "";
     const areaTag = AREAS().includes(a.area) ? `<span class="area-tag">${a.area}</span>` : "";
-    row.innerHTML = `<div class="th-name"><span class="nm">${areaTag}${esc(t.name)}</span><small>${fmtBiz(a.startMin ?? BIZ_START_MIN)}〜${fmtBiz(a.endMin ?? 30 * 60)}</small>${cautionLine ? `<small class="cau">${esc(cautionLine)}</small>` : ""}</div>`;
+    // ★V-26.1: その日にそのセラピストへ入っている予約の合計本数(仮押さえは含めない)
+    const resCount = state.reservations.filter(r => r.therapistId === t.id).length;
+    row.innerHTML = `<div class="th-name"><span class="nm"><span class="nm-text">${areaTag}${esc(t.name)}</span><span class="cnt-badge${resCount === 0 ? " zero" : ""}">${resCount}本</span></span><small>${fmtBiz(a.startMin ?? BIZ_START_MIN)}〜${fmtBiz(a.endMin ?? 30 * 60)}</small>${cautionLine ? `<small class="cau">${esc(cautionLine)}</small>` : ""}</div>`;
     row.querySelector(".th-name").addEventListener("click", () => openCautionEditor(t.id));
     const cells = document.createElement("div");
     cells.className = "cells";
@@ -1383,13 +1385,9 @@ document.getElementById("slotArea").addEventListener("click", e => {
   if (document.querySelector("#slotResult table")) runSlotSearch();
 });
 document.getElementById("btnShortest").addEventListener("click", () => {
-  // 深夜帯は前営業日へ自動補正(PC: AutoAdjustSelectedDateForOverMidnightBusiness)
-  const now = new Date();
-  if (now.getHours() < CUTOFF_HOUR && state.dateKey === toDateKey(now)) {
-    const d = new Date(now); d.setDate(d.getDate() - 1);
-    state.dateKey = toDateKey(d);
-    reloadDate();
-  }
+  // ★V-26.1: 深夜帯の前営業日への自動補正を廃止。0時以降は翌営業日がカレンダー上の
+  // 今日と一致するため、翌日を見ていても当日に飛ばされる誤作動があった。
+  // 表示中の日付は利用者が選んだものとして、そのまま最短を計算する。
   state.shortestBaseMin = defaultBaseMin(state.dateKey, new Date(), CFG.calc.roundTo);
   document.getElementById("baseTime").value = fmtBiz(state.shortestBaseMin);
   shortestArea = "全";
@@ -3122,8 +3120,21 @@ setTimeout(autoReceive, 300);
 }
 
 // Service Worker 登録(オフライン対応)+新バージョン検知
+// ★V-26: アプリが前面に戻った時にも更新確認を行う(ホーム画面アプリは開き直さないと確認されないため)
+let swReg = null, lastSwCheck = 0;
+function checkForUpdate() {
+  if (!swReg) return;
+  const now = Date.now();
+  if (now - lastSwCheck < 30000) return; // 30秒以内の連続確認は省略
+  lastSwCheck = now;
+  swReg.update().catch(() => {});        // オフライン時などは何もしない
+}
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState === "visible") checkForUpdate();
+});
 if ("serviceWorker" in navigator) {
-  navigator.serviceWorker.register("./sw.js").then(reg => {
+  navigator.serviceWorker.register("./sw.js", { updateViaCache: "none" }).then(reg => {
+    swReg = reg;
     function watch(worker) {
       worker.addEventListener("statechange", () => {
         // 既存ページを制御中に新SWがinstalled = 新バージョンあり
